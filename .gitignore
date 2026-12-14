@@ -45,3 +45,12 @@ wandb/
 # 系统文件
 .DS_Store
 Thumbs.db
+
+# Vue和Electron依赖及构建产物
+desktop/node_modules/
+desktop/dist/
+desktop/release/
+desktop/dist-electron/
+
+# 前端日志
+npm-debug.log*

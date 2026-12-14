@@ -1,0 +1,22 @@
+{
+  "name": "desktop",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "desktop": "electron ."
+  },
+  "dependencies": {
+    "markdown-it": "^15.0.3",
+    "vue": "^3.5.46"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.0.11",
+    "electron": "^45.7.0",
+    "vite": "^8.4.0"
+  },
+  "main": "electron/main.cjs"
+}
