@@ -1,0 +1,24 @@
+{
+  "E0_baseline": {
+    "samples": 20,
+    "citation_validity": 0.6666666666666666,
+    "citation_exact_match": 0.6,
+    "refusal_accuracy": 0.9,
+    "refusal_recall": 0.6,
+    "false_refusal_rate": 0,
+    "answer_f1": 0.7216618988762786,
+    "avg_latency": 2.2919297500000995,
+    "avg_generated_tokens": 64.8
+  },
+  "E1_lora": {
+    "samples": 20,
+    "citation_validity": 0.7333333333333333,
+    "citation_exact_match": 0.5333333333333333,
+    "refusal_accuracy": 0.75,
+    "refusal_recall": 0.8,
+    "false_refusal_rate": 0.26666666666666666,
+    "answer_f1": 0.37222883272188795,
+    "avg_latency": 1.8453551500000231,
+    "avg_generated_tokens": 28.85
+  }
+}

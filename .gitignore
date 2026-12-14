@@ -1,0 +1,47 @@
+# Python缓存
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# 虚拟环境
+.venv/
+venv/
+env/
+
+# IDE配置
+.idea/
+.vscode/
+
+# 环境变量与密钥
+.env
+.env.*
+!.env.example
+
+# 模型权重
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.gguf
+pytorch_model*.bin
+models/
+
+# 本地知识库与缓存
+data/cache/
+data/indexes/
+data/documents/
+data/sft/
+
+# 训练输出
+outputs/
+checkpoints/
+runs/
+wandb/
+
+# 日志
+*.log
+
+# 系统文件
+.DS_Store
+Thumbs.db

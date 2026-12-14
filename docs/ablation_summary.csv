@@ -1,0 +1,5 @@
+﻿experiment,source_hit_at_3,source_mrr_at_3,avg_latency
+E0_dense,0.8,0.8,0.010200980000081471
+E1_sparse,0.8,0.6,0.0004595000000335858
+E2_hybrid,0.8,0.8,0.009344760000021778
+E3_rerank,0.8,0.8,0.8324123199999122

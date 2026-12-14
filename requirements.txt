@@ -1,0 +1,10 @@
+openai
+python-dotenv
+pydantic
+fastapi
+uvicorn
+transformers==4.57.3
+httpx
+sentence-transformers
+faiss-cpu
+numpy
