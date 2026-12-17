@@ -8,23 +8,26 @@ from app.llm.prompts import RAG_PROMPT
 
 class ContextBuilder:
 
+    # 按输入 Token 预算组织最终问答消息，并提供回答引用编号检查；不执行模型生成。
     def __init__(
         self,
         model_name="Qwen/Qwen2.5-1.5B-Instruct",
         max_input_tokens=2048
     ):
 
-        # 加载Qwen对应的Tokenizer
+        # 仅加载生成模型对应的分词器，不加载模型权重；要求本地已有相关文件。
+        # 更换服务端模型/聊天模板时应同步这里，否则 Token 统计口径可能不一致。
         self.tokenizer = AutoTokenizer.from_pretrained(
             model_name,
             local_files_only=True
         )
 
-        # 最大输入Token数量
+        # 项目为输入设置的预算，不代表模型最大上下文长度，也不包含未来生成的答案。
         self.max_input_tokens = max_input_tokens
 
     def count_tokens(self, messages: list[dict]) -> int:
 
+        # 输入消息列表，返回应用聊天模板后的 Token 数，包括角色标记和生成起始标记。
         # 使用与模型服务器相同的对话模板
         inputs = self.tokenizer.apply_chat_template(
             messages,
@@ -33,8 +36,9 @@ class ContextBuilder:
             return_dict=True
         )
 
+        # 单条对话且未指定 return_tensors，此处 input_ids 是长度为 L 的 Token ID 列表。
         return len(inputs["input_ids"])
-    
+
     def build_messages(
         self,
         query: str,
@@ -43,7 +47,8 @@ class ContextBuilder:
         rewritten_query: str | None = None
     ) -> list[dict]:
 
-        # 组织参考资料
+        # 只构造消息，不筛选资料/历史，不执行长度校验；筛选由 build() 负责。
+        # 模型看到引用编号、来源、页码和正文；不把检索分数等全部内部字段写入提示词。
         references = [
             {
                 "编号": f"[{doc['citation_id']}]",
@@ -60,7 +65,7 @@ class ContextBuilder:
             "用户问题": query
         }
 
-        # 保留查询改写后的语义
+        # 原问题始终保留；改写不同于原问题时作为补充，避免删减历史后指代再次不清。
         if rewritten_query and rewritten_query != query:
             user_data["问题补充说明"] = rewritten_query
 
@@ -70,7 +75,8 @@ class ContextBuilder:
             indent=2
         )
 
-        # 构建完整对话输入
+        # 历史作为外层 user/assistant 消息展开，区别于改写模块将历史嵌入 JSON。
+        # 最后一条 user 的 content 是 JSON 字符串，不是直接传入 Python 字典。
         return [
             {
                 "role": "system",
@@ -91,12 +97,16 @@ class ContextBuilder:
         rewritten_query: str | None = None
     ) -> dict:
 
+        # 输入原问题、按重排结果排序的候选、历史及可选改写；返回 messages/sources/输入长度。
+        # 选择优先级：基础提示与问题 -> 完整资料片段 -> 最近的完整历史轮次。
+        # 新建列表及候选字典，不裁剪或改写输入 documents/history 本身。
         history = history or []
 
         selected_docs = []
         selected_history = []
 
-        # 检查基础提示词和用户问题的长度
+        # 即使不含资料/历史也必须容纳 system、原问题、可选改写、JSON 和聊天模板开销。
+        # 报错文本虽称用户问题超长，但检查的是这一整套基础输入。
         messages = self.build_messages(
             query, [], [], rewritten_query
         )
@@ -107,6 +117,7 @@ class ContextBuilder:
         # 优先添加重排序后的相关文档
         for doc in documents:
 
+            # 引用编号在本次上下文内从 1 连续分配，不等于 chunk_id 或 FAISS id。
             candidate = {
                 **doc,
                 "citation_id": len(selected_docs) + 1
@@ -118,13 +129,14 @@ class ContextBuilder:
                 query, [], temp_docs, rewritten_query
             )
 
-            # 只保留符合Token预算的文档
+            # 完整加入或跳过该片段，不截断正文；过长时仍继续尝试后续更短片段。
             if self.count_tokens(messages) <= self.max_input_tokens:
                 selected_docs.append(candidate)
 
-        # 从最近一轮开始添加历史对话
+        # 假定历史按 user/assistant 成对排列；从尾部每次取两条，优先保留最近轮次。
         for i in range(len(history) - 2, -1, -2):
 
+            # 更旧的一轮放到前面，保证最终模型看到的历史仍然按时间正序排列。
             temp_history = (
                 history[i:i + 2] + selected_history
             )
@@ -136,7 +148,8 @@ class ContextBuilder:
                 rewritten_query
             )
 
-            # 空间不足时停止添加旧历史
+            # 历史采用 break：一轮放不下就停止，不再跳过它尝试更旧轮次。
+            # 资料已优先占据预算，此处不会删资料来给历史腾出空间。
             if self.count_tokens(messages) > self.max_input_tokens:
                 break
 
@@ -162,7 +175,9 @@ class ContextBuilder:
         sources: list[dict]
     ) -> dict:
 
-        # 提取模型回答中的引用编号
+        # 输入答案及本轮资料列表，输出合法引用资料、无效编号和是否存在合法引用。
+        # 只检查编号，不验证答案事实或资料是否支持结论；不修改回答内容。
+        # 匹配 [1] 这种单编号形式并去重，不识别 [1,2] 或 [1-3] 等写法。
         citation_ids = {
             int(n)
             for n in re.findall(r"\[(\d+)\]", answer)
@@ -174,7 +189,7 @@ class ContextBuilder:
             for doc in sources
         }
 
-        # 获取实际被引用的资料
+        # 按 sources 原顺序返回被引用的资料，不按引用在答案中首次出现的顺序排列。
         cited_sources = [
             doc for doc in sources
             if doc["citation_id"] in citation_ids
@@ -187,4 +202,4 @@ class ContextBuilder:
             "cited_sources": cited_sources,
             "invalid_ids": sorted(invalid_ids),
             "has_citations": bool(cited_sources)
-        }        
+        }

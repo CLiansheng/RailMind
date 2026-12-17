@@ -16,7 +16,8 @@ INDEX_DIR = ROOT_DIR / "data" / "indexes" / "railway"
 
 def check_token_lengths(chunks, retriever):
 
-    # 获取BGE模型的Tokenizer
+    # 输入：非空的文本片段列表和已初始化的检索器；无返回值，超长时抛出异常。
+    # 复用实际生成向量的 BGE 分词器和长度上限，避免检查口径与入库模型不一致。
     tokenizer = retriever.embedding.model.tokenizer
 
     max_length = retriever.embedding.model.max_seq_length
@@ -25,7 +26,8 @@ def check_token_lengths(chunks, retriever):
 
     for chunk in chunks:
 
-        # 统计真实Token数量，不进行截断
+        # 包含特殊 Token 且禁止截断，才能发现原本会被模型截掉的内容。
+        # input_ids 是一条片段的 Token ID 序列，长度为该片段的实际 Token 数。
         inputs = tokenizer(
             chunk["text"],
             add_special_tokens=True,
@@ -54,10 +56,13 @@ def check_token_lengths(chunks, retriever):
 
 def build_index():
 
+    # 离线建库入口：PDF 页面 -> 清洗页面 -> 文本片段 -> 向量与元数据索引。
+    # 返回已建好的 Retriever，供下方示例检索使用。
     # 初始化各个模块
     loader = DocumentLoader()
     cleaner = DocumentCleaner()
 
+    # 350 和 50 的单位是字符而非 Token；重叠用于缓解切分边界的信息丢失。
     splitter = DocumentSplitter(
         chunk_size=350,
         chunk_overlap=50
@@ -66,6 +71,7 @@ def build_index():
     # 1. 读取PDF文档
     print("\n===== 加载文档 =====")
 
+    # 每个元素对应一个有效页面，包含 text、source、page 等元数据。
     documents = loader.load_directory(DOCUMENT_DIR)
 
     print("有效页面数量:", len(documents))
@@ -80,6 +86,7 @@ def build_index():
     # 3. 文档切分
     print("\n===== 文档切分 =====")
 
+    # 每个片段继承页面元数据，并获得页内序号与 chunk_id，便于检索和追溯。
     chunks = splitter.split_documents(documents)
 
     if not chunks:
@@ -102,6 +109,7 @@ def build_index():
     # 4. 初始化检索器
     print("\n===== 初始化Embedding模型 =====")
 
+    # 默认创建 BGE 文本向量模型和与其输出维度匹配的 FAISS 向量存储。
     retriever = Retriever()
 
     # 5. 检查Token长度
@@ -112,6 +120,8 @@ def build_index():
     # 6. 构建向量知识库
     print("\n===== 构建FAISS索引 =====")
 
+    # N 个片段编码为形状 [N, D] 的向量；D 由实际 Embedding 模型决定。
+    # 向量与原始片段按顺序一起存储，以便检索结果还原文本及来源。
     retriever.add_documents(chunks)
 
     print("向量数量:", retriever.store.size)
@@ -130,6 +140,8 @@ def build_index():
 
 def test_retrieval(retriever):
 
+    # 输入：已构建的检索器；打印一条固定查询的前 3 个稠密检索结果，不返回结果。
+    # 这是建库后的示例检查，不包含在线链路的 BM25、融合与重排序。
     print("\n===== 真实知识库检索测试 =====")
 
     question = "铁路旅客运输安全检查有哪些规定？"

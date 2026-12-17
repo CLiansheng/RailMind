@@ -10,6 +10,7 @@ logger = logging.getLogger(__name__)
 
 class QueryRewriter:
 
+    # 将依赖历史的问题补全为可独立检索的字符串；不检索资料、不生成用户最终答案。
     def __init__(
         self,
         client: LLMClient,
@@ -20,7 +21,7 @@ class QueryRewriter:
         if max_history_turns < 0:
             raise ValueError("历史轮数不能小于0")
 
-        # 复用已有LLM客户端
+        # 复用 Pipeline 传入的客户端，通过同一服务调用改写；此处不加载独立模型。
         self.client = client
 
         # 查询改写使用的最大历史轮数
@@ -32,22 +33,25 @@ class QueryRewriter:
         history: list[dict]
     ) -> str:
 
+        # 输入当前问题及按时间顺序排列的历史消息；输出改写文本或去除首尾空白的原问题。
+        # 不修改输入历史，也不在本方法内保存会话；失败回退只覆盖下面显式列出的情况。
         # 清理当前问题
         query = query.strip()
 
         if not query:
             raise ValueError("查询不能为空")
 
-        # 没有历史对话时直接返回
+        # 无历史或历史轮数设为 0 时不调用 LLM，避免首轮完整问题的额外调用开销。
         if not history or self.max_history_turns == 0:
             return query
 
-        # 获取最近几轮历史对话
+        # 一轮按 user/assistant 两条消息计算，默认取最近 4 条；依赖上游保持完整轮次。
         recent_history = history[
             -self.max_history_turns * 2:
         ]
 
-        # 限制单条历史消息长度
+        # 每条历史只保留前 300 个字符（不是 Token），控制输入规模但可能丢失尾部信息。
+        # 新建字典，仅复制 role/content，不修改原 history，也不在此截断当前 query。
         history_data = [
             {
                 "role": msg["role"],
@@ -56,7 +60,7 @@ class QueryRewriter:
             for msg in recent_history
         ]
 
-        # 构建查询改写输入
+        # 将历史和当前问题序列化成一个 JSON 字符串；ensure_ascii=False 保留中文字符。
         user_content = json.dumps(
             {
                 "history": history_data,
@@ -65,7 +69,8 @@ class QueryRewriter:
             ensure_ascii=False
         )
 
-        # 构建模型消息
+        # 外层只有 system/user 两条消息；历史嵌在 user 的 JSON 内容中，作为参考数据。
+        # system 提示词要求补全指代、保留术语、仅输出问题；规则不等于输出必然正确。
         messages = [
             {
                 "role": "system",
@@ -79,7 +84,7 @@ class QueryRewriter:
 
         try:
 
-            # 调用LLM进行查询改写
+            # 这是一次独立的生成请求，不是 BGE 编码；temperature=0 覆盖默认温度。
             result = self.client.chat(
                 messages,
                 temperature=0
@@ -87,7 +92,8 @@ class QueryRewriter:
 
             rewritten = result.content.strip()
 
-            # 输出异常时退回原始问题
+            # 空输出、达到生成长度上限、字符数异常膨胀或含换行时，使用原问题继续检索。
+            # 长度阈值为 max(300, 原问题字符数*3)，这些规则不验证语义是否忠于历史。
             if (
                 not rewritten
                 or result.finish_reason == "length"
@@ -100,7 +106,7 @@ class QueryRewriter:
 
         except LLMError as e:
 
-            # 改写失败不影响后续检索
+            # 仅捕获客户端封装的 LLMError，记录告警并退回原问题；其他异常不在此兜底。
             logger.warning("查询改写失败：%s", e)
 
             return query

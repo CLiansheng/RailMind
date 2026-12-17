@@ -1,100 +1,23 @@
-import logging
-import pymupdf
-
-from pathlib import Path
 from langchain_text_splitters import (RecursiveCharacterTextSplitter)
-
-
-logger = logging.getLogger(__name__)
-
-
-class DocumentLoader:
-
-    def load_pdf(self, file_path: str | Path) -> list[dict]:
-
-        file_path = Path(file_path)
-
-        documents = []
-
-        # 打开PDF文件
-        with pymupdf.open(str(file_path)) as pdf:
-
-            # 逐页读取
-            for page_number, page in enumerate(pdf, start=1):
-
-                # 提取页面文本
-                text = page.get_text("text", sort=True).strip()
-
-                # 跳过无法提取文字的页面
-                if not text:
-                    logger.warning(
-                        "%s 第%d页无可提取文本",
-                        file_path.name,
-                        page_number
-                    )
-                    continue
-
-                # 保存文本及元数据
-                documents.append({
-                    "text": text,
-                    "source": file_path.name,
-                    "page": page_number
-                })
-
-        return documents
-
-    def load_directory(
-        self,
-        directory: str | Path
-    ) -> list[dict]:
-
-        directory = Path(directory)
-
-        # 检查目录是否存在
-        if not directory.is_dir():
-            raise FileNotFoundError(directory)
-
-        documents = []
-
-        # 获取所有PDF文件
-        files = sorted(directory.glob("*.pdf"))
-
-        if not files:
-            raise ValueError("目录中没有PDF文件")
-
-        # 逐个解析PDF
-        for file_path in files:
-
-            pages = self.load_pdf(file_path)
-
-            if not pages:
-                raise ValueError(f"无法提取文档文本：{file_path.name}")
-
-            documents.extend(pages)
-
-            print(
-                f"已加载：{file_path.name}，"
-                f"共{len(pages)}个有效页面"
-            )
-
-        return documents
-
-    
-
 
 class DocumentSplitter:
 
+    # 将 Cleaner 输出的页面拆成检索片段；切分由库实现，本类负责配置和元数据封装。
     def __init__(
         self,
         chunk_size: int = 350,
         chunk_overlap: int = 50
     ):
 
-        # 初始化递归文本切分器
+        # chunk_size 是片段长度预算，chunk_overlap 是合并片段时的重叠预算。
+        # length_function=len 表示按 Python 字符串长度计数，不是 Token 数或字节数。
+        # 实际片段可能短于 chunk_size，实际重叠也不保证恰好等于 chunk_overlap。
         self.splitter = RecursiveCharacterTextSplitter(
             chunk_size=chunk_size,
             chunk_overlap=chunk_overlap,
             length_function=len,
+            # 优先按段落/换行等较大边界拆分；过长部分再尝试后续更细的分隔符。
+            # 最后的空字符串提供字符级兜底，避免无标点长文本无法继续拆小。
             separators=[
                 "\n\n",
                 "\n",
@@ -106,6 +29,7 @@ class DocumentSplitter:
                 " ",
                 ""
             ],
+            # 将匹配的分隔符保留在前一个分割单元末尾，避免句末标点被直接丢弃。
             keep_separator="end"
         )
 
@@ -114,15 +38,18 @@ class DocumentSplitter:
         documents: list[dict]
     ) -> list[dict]:
 
+        # 输入页面级 list[dict]（要求 text/source/page）；输出片段级 list[dict]。
+        # 仅处理字符串和元数据，此处没有 Embedding 向量或模型张量。
         chunks = []
 
-        # 逐页切分文档
+        # 每页独立切分，因此不会跨页合并，也不会为相邻页面建立重叠。
         for document in documents:
 
             texts = self.splitter.split_text(
                 document["text"]
             )
 
+            # i 是当前页内从 0 开始的片段序号，每进入新页面就重新计数。
             for i, text in enumerate(texts):
 
                 text = text.strip()
@@ -131,7 +58,9 @@ class DocumentSplitter:
                 if not text:
                     continue
 
-                # 保存文本及原始元数据
+                # 新建字典并覆盖 text，保留 source/page/解析方式等原始元数据。
+                # chunk_id 由来源、页码、页内序号组成；不是 FAISS 内部向量行号。
+                # 唯一性依赖 source/page 组合唯一，切分策略变化后编号含义可能变化。
                 chunks.append({
                     **document,
                     "text": text,

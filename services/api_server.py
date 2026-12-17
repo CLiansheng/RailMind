@@ -19,10 +19,11 @@ from app.llm.client import LLMError
 # 日志配置
 logger = logging.getLogger("uvicorn.error")
 
-# RAG问答对象
+# 本进程共享的 RAG 对象，由 lifespan 初始化；不是每个请求创建一次。
 pipeline = None
 
-# 避免并发修改会话历史
+# 本进程全局锁：问答、读取历史、清空历史共用；不同 session 也会互相等待。
+# 不提供跨进程同步，多 worker 下各自拥有 pipeline、锁和内存历史。
 pipeline_lock = Lock()
 
 
@@ -32,11 +33,13 @@ pipeline_lock = Lock()
 
 class ChatRequest(BaseModel):
 
+    # 请求 JSON 的输入校验，query 长度限制按字符串字符计，不是模型 Token 数。
     query: str = Field(
         min_length=1,
         max_length=2000
     )
 
+    # 会话标识用于选择历史，不是身份凭据；未传入时共用 default 会话。
     session_id: str = Field(
         default="default",
         min_length=1,
@@ -62,6 +65,8 @@ class ClearRequest(BaseModel):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
 
+    # yield 前执行启动初始化，yield 后的 finally 执行正常生命周期退出时的清理。
+    # 创建 RAGPipeline 会加载检索组件，但不会在此启动独立 Qwen 模型服务。
     global pipeline
 
     print("正在初始化RailMind RAG系统...")
@@ -76,7 +81,7 @@ async def lifespan(app: FastAPI):
 
     finally:
 
-        # 服务关闭时释放资源
+        # 关闭 Pipeline 的 HTTP 客户端并清空引用；不会停止另一进程的模型服务。
         if pipeline is not None:
             pipeline.close()
             pipeline = None
@@ -96,7 +101,7 @@ app = FastAPI(
 )
 
 
-# 允许本地Vue开发服务器访问
+# 浏览器跨源访问策略，允许列出的本地开发来源；CORS 不是用户鉴权或访问控制替代品。
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -115,7 +120,8 @@ app.add_middleware(
 
 def check_model_server():
 
-    # 检查模型服务端口是否可连接
+    # 仅做 TCP 端口探测，不请求 /health、不验证模型身份，也不保证生成接口可用。
+    # 固定探测 127.0.0.1:8001，未从 LLM_BASE_URL 解析目标；修改部署时需保持一致。
     try:
         with socket.create_connection(
             ("127.0.0.1", 8001),
@@ -146,6 +152,7 @@ def get_pipeline():
 @app.get("/api/health")
 def health():
 
+    # 返回状态字典；unavailable 是响应体字段，本接口未因此设置 HTTP 503。
     rag_ready = pipeline is not None
     model_reachable = check_model_server()
 
@@ -170,6 +177,7 @@ def health():
 @app.post("/api/chat")
 def chat(request: ChatRequest):
 
+    # 输入经 Pydantic 校验的请求；输出一次性 JSON，不采用 SSE/流式响应。
     rag = get_pipeline()
 
     query = request.query.strip()
@@ -192,7 +200,7 @@ def chat(request: ChatRequest):
 
     try:
 
-        # 单用户场景下串行执行RAG
+        # 整个 ask 流程持锁，防止共享状态交错；此锁也限制不同会话的并发问答吞吐。
         with pipeline_lock:
 
             result = rag.ask(
@@ -201,10 +209,13 @@ def chat(request: ChatRequest):
                 use_rewrite=request.use_rewrite
             )
 
-        # 记录业务接口处理耗时
+        # 包含等待 pipeline_lock 和 ask 执行的耗时，不包含前面的端口探测与后面的编码。
+        # 与 result 中的 latency 不同，后者在 ask 内部开始计时，不含这次等锁时间。
         elapsed = perf_counter() - start
 
-        # 将NumPy等数据转换为JSON兼容格式
+        # 将 NumPy 标量/数组转成原生数值/列表，避免 JSON 序列化失败。
+        # jsonable_encoder 返回兼容数据结构，最终 JSON 响应由 FastAPI 处理。
+        # success=True 表示流程正常返回，不代表答案经过事实验证或没有 warnings。
         return jsonable_encoder(
             {
                 "success": True,
@@ -218,6 +229,7 @@ def chat(request: ChatRequest):
             }
         )
 
+    # 内部保留堆栈日志，对前端返回统一 HTTP 错误；错误并非 success=True 的结果包。
     except LLMError:
 
         logger.exception("模型调用失败")
@@ -253,6 +265,7 @@ def chat(request: ChatRequest):
 @app.get("/api/history/{session_id}")
 def history(session_id: str):
 
+    # session_id 来自 URL 路径；返回该会话的历史副本，不存在时 messages 为 []。
     rag = get_pipeline()
 
     # 读取会话历史
@@ -275,6 +288,7 @@ def history(session_id: str):
 @app.post("/api/clear")
 def clear(request: ClearRequest):
 
+    # session_id 来自 JSON 请求体；只清除会话历史，不删除文档、向量或模型。
     rag = get_pipeline()
 
     # 清空指定会话的历史

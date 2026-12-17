@@ -1,4 +1,6 @@
-# 系统提示词
+# 通用聊天提示词，由本文件 build_messages 默认使用，当前用于 LLM 集成验证。
+# 在线 RAG 的 ContextBuilder 使用下方 RAG_PROMPT，而不是这个通用提示词。
+# 三引号定义多行字符串，strip() 只清理首尾空白；提示词作为输入，不会修改模型权重。
 SYSTEM_PROMPT = """
 你是RailMind铁路知识助手。
 
@@ -16,7 +18,9 @@ def build_messages(
     system_prompt: str = SYSTEM_PROMPT
 ) -> list[dict]:
 
-    # 构建完整的模型输入
+    # 输入当前问题、历史及可选系统提示词，返回 system -> 历史 -> 当前 user 消息列表。
+    # 不调用模型、不统计 Token、不裁剪历史；与 ContextBuilder.build_messages 是不同函数。
+    # *history 展开到新列表，但历史消息字典本身未复制；本函数没有修改它们。
     return [
         {
             "role": "system",
@@ -29,7 +33,9 @@ def build_messages(
         }
     ]
 
-# 意图识别提示词
+# 由 schemas.py 的意图分类函数使用；当前 RAGPipeline.ask 并未调用意图分类进行路由。
+# 输出约定是 JSON 字符串，合法性和业务约束需要后续解析校验，不能仅依赖文字要求。
+# 示例用于展示标签与输出格式（few-shot），不是训练样本更新或服务端 Schema 约束。
 INTENT_PROMPT = """
 你是一个用户意图分类器，不负责回答用户的问题。
 
@@ -60,7 +66,8 @@ INTENT_PROMPT = """
 5. general_chat的keywords必须为空列表。
 """.strip()
 
-# 查询改写提示词
+# 由 QueryRewriter 作为 system 消息发送；输出单条问题文本，供检索和重排使用。
+# 保留型号/条款编号可避免改写丢失精确关键词，影响 BM25 匹配。
 QUERY_REWRITE_PROMPT = """
 你是RailMind的查询改写模块。
 
@@ -91,7 +98,10 @@ QUERY_REWRITE_PROMPT = """
 输出：高铁的牵引系统有什么作用？
 """.strip()
 
-# RAG知识库问答提示词
+# 由 ContextBuilder 用于最终问答，也由 SFT 数据构建脚本用于训练消息。
+# 将本轮资料作为事实依据、历史作为理解上下文；具体资料由 user 消息提供。
+# 资料不足时的模型拒答与 Pipeline 的 sources 为空直接拒答是两个分支。
+# 这是提示词层面的约束，不保证模型必然遵守；引用编号检查也不等于事实核验。
 RAG_PROMPT = """
 你是RailMind铁路知识助手。
 
